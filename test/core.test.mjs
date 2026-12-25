@@ -190,14 +190,52 @@ hostname = *.example.com, *api.example.com
   assert.deepEqual(validateAnywhereOutput(amrs), []);
 });
 
-test("generalizes simple grouped hosts only inside known hostnames", () => {
-  const pattern = "^https://(a|b)\\.example\\.com/path";
-  assert.deepEqual(internals.extractHostsFromPattern(pattern), ["a.example.com", "b.example.com"]);
-  assert.equal(
-    internals.generalizeGroupedHostPattern(pattern, new Set(["a.example.com", "b.example.com"])),
-    "^https://[^/]+/path",
-  );
-  assert.equal(internals.generalizeGroupedHostPattern(pattern, new Set(["a.example.com"])), "");
+test("MITM host inference does not widen a grouped URL or its protocol", () => {
+  const result = convertModule(String.raw`
+[Rewrite]
+^http://(a|b)\.example\.com/v2/resolv reject-200
+[MITM]
+hostname = a.example.com, b.example.com, c.example.com, 103.41.167.234
+`);
+  const lines = result.files.find(f => f.type === "amrs").content.split("\n").filter(l => l.startsWith("0, "));
+  assert.equal(lines.length, 1);
+  const gate = new RegExp(internals.parseCsv(lines[0])[2]);
+  for (const host of ["a", "b"]) assert(gate.test(`http://${host}.example.com/v2/resolv`));
+  for (const host of ["c.example.com", "sub.a.example.com", "103.41.167.234"]) assert(!gate.test(`http://${host}/v2/resolv`));
+  assert(!gate.test("https://a.example.com/v2/resolv"));
+});
+
+test("named recipes preserve source scheme and host for token and splash URLs", () => {
+  for (const [name, path] of [["Pixiv", "/auth/token"], ["拼多多", "/api/cappuccino/splash"]]) {
+    const result = convertModule(String.raw`
+[Rewrite]
+^http://api\.example\.com${path} reject-200
+[MITM]
+hostname = api.example.com, other.example.com
+`, { name });
+    const line = result.files.find(f => f.type === "amrs").content.split("\n").find(l => l.startsWith("0, "));
+    const gate = new RegExp(internals.parseCsv(line)[2]);
+    assert(gate.test("http://api.example.com" + path));
+    assert(!gate.test("https://other.example.com" + path));
+    assert(!gate.test("http://other.example.com" + path));
+  }
+});
+
+test("reports suffix overlap without turning routing into an HTTP response", () => {
+  const result = convertModule(String.raw`
+[Rule]
+DOMAIN-SUFFIX, default.ixigua.com, REJECT
+DOMAIN-SUFFIX, notdefault.ixigua.com, REJECT
+[Rewrite]
+^https://a\.default\.ixigua\.com/ad reject-200
+[MITM]
+hostname = a.default.ixigua.com
+`);
+  const warning = result.diagnostics.find(d => d.code === "mitm-reject-overlap");
+  assert.match(warning.message, /default\.ixigua\.com/);
+  assert(!warning.message.includes("notdefault"));
+  assert.equal(result.files.find(f => f.type === "amrs").ruleCount, 1);
+  assert.equal(result.files.find(f => f.type === "arrs").ruleCount, 2);
 });
 
 test("expands grouped digit host patterns for MITM inference", () => {
@@ -207,10 +245,6 @@ test("expands grouped digit host patterns for MITM inference", () => {
   assert(hosts.includes("interface.music.163.com"));
   assert(hosts.includes("interface1.music.163.com"));
   assert(hosts.includes("interface9.music.163.com"));
-  assert.equal(
-    internals.generalizeGroupedHostPattern(pattern, new Set(hosts)),
-    "^https?://[^/]+/eapi/",
-  );
 });
 
 test("keeps literal host from leading wildcard hostname", () => {

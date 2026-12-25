@@ -230,7 +230,25 @@ export function convertModule(source, options = {}) {
   const name = options.name || parsed.metadata.name || "Converted Module";
   let hostnames = normalizeHostnames([...parsed.hostnames, ...inferredHosts], diagnostics);
   hostnames = applyVerifiedRecipe(name, hostnames, mitmRules);
-  mitmRules = generalizeGroupedHostPatterns(mitmRules, hostnames, diagnostics);
+  // MITM hosts are suffixes shared by all rules. Preserve each URL's own host and captures.
+  if (mitmRules.length && routingGroups.has("Reject")) {
+    const hosts = new Set(hostnames);
+    const hostSuffixes = new Set();
+    for (const host of hosts) {
+      for (let d = host; d; d = parentDomain(d)) hostSuffixes.add(d);
+    }
+    const overlaps = new Set();
+    for (const rule of routingGroups.get("Reject")?.rules ?? []) {
+      if (rule.type !== ROUTING_TYPES.domainSuffix) continue;
+      const domain = rule.value;
+      if (hostSuffixes.has(domain)) overlaps.add(domain);
+      else for (let d = parentDomain(domain); d; d = parentDomain(d)) {
+        if (hosts.has(d)) { overlaps.add(domain); break; }
+      }
+    }
+    if (overlaps.size) addDiagnostic("warning", "mitm-reject-overlap",
+      `有 ${overlaps.size} 个 Reject 域名与 MITM 接管范围重叠（${[...overlaps].slice(0, 5).join("、")}）。请核对接管后的拒绝范围，域名后缀应包含子域。未自动添加全路径响应。`);
+  }
   // Ordered mutations are not a set: repeated delete/add operations may be
   // essential after an intervening mutation. Generated preprocessing is merged separately.
   mitmRules = mergeSameGateScripts(mitmRules, diagnostics);
@@ -3572,26 +3590,18 @@ function normalizeHostnameCandidates(raw) {
   return uniqueStrings(candidates);
 }
 
+function parentDomain(domain) {
+  const dot = domain.indexOf(".");
+  return dot < 0 ? "" : domain.slice(dot + 1);
+}
+
 function applyVerifiedRecipe(name, hostnames, rules) {
   const id = normalizedModuleName(name);
   if (id === "pinduoduo") {
     for (const rule of rules) {
-      if (rule.pattern.includes("/api/cappuccino/splash")) {
-        rule.pattern = "^https://[^/]+/api/cappuccino/splash(?:\\?|$)";
+      if (rule.pattern.includes("/api/cappuccino/splash") || rule.pattern.includes("/api/aquarius/hungary/global/homepage")) {
         if (rule.op === 0 && rule.fields[0] === "2") rule.fields[1] = "{}";
-      } else if (rule.pattern.includes("/api/aquarius/hungary/global/homepage")) {
-        rule.pattern = "^https://[^/]+/api/aquarius/hungary/global/homepage(?:\\?|$)";
-        if (rule.op === 0 && rule.fields[0] === "2") rule.fields[1] = "{}";
-      } else if (rule.pattern.includes("/proxy/api/api/express/post/waybill/red_packet/goods_list")) {
-        rule.pattern = "^https://[^/]+/proxy/api/api/express/post/waybill/red_packet/goods_list(?:\\?|$)";
       }
-    }
-    return hostnames;
-  }
-
-  if (id === "pixiv") {
-    for (const rule of rules) {
-      if (rule.pattern.includes("/auth/token")) rule.pattern = "^https://[^/]+/auth/token(?:\\?|$)";
     }
     return hostnames;
   }
@@ -3653,7 +3663,6 @@ function applyVerifiedRecipe(name, hostnames, rules) {
 function normalizedModuleName(name) {
   const text = String(name || "").toLowerCase();
   if (text.includes("拼多多") || text.includes("pinduoduo")) return "pinduoduo";
-  if (text.includes("pixiv")) return "pixiv";
   if (text === "高德地图" || text.includes("autonavi")) return "autonavi";
   if (text.includes("番茄小说") || text.includes("fanqie")) return "fanqienovel";
   if (text.includes("虎扑") || text.includes("hupu")) return "hupu";
@@ -3669,36 +3678,6 @@ function uniqueStrings(values) {
     out.push(value);
   }
   return out;
-}
-
-function generalizeGroupedHostPatterns(rules, hostnames, diagnostics) {
-  const hostnameSet = new Set(hostnames);
-  let changed = 0;
-  for (const rule of rules) {
-    const generalized = generalizeGroupedHostPattern(rule.pattern, hostnameSet);
-    if (generalized && generalized !== rule.pattern) {
-      rule.pattern = generalized;
-      changed += 1;
-    }
-  }
-  if (changed) {
-    diagnostics.push({
-      level: "info",
-      code: "grouped-host-generalized",
-      message: `已将 ${changed} 条简单 host 分组 pattern 泛化为 [^/]+，作用域仍由 hostname 限定。`,
-      line: 0,
-      source: "",
-    });
-  }
-  return rules;
-}
-
-function generalizeGroupedHostPattern(pattern, hostnameSet) {
-  const normalized = normalizeUrlPattern(pattern);
-  const parsed = parseSimpleGroupedHost(normalized);
-  if (!parsed) return "";
-  if (!parsed.hosts.every((host) => hostnameSet.has(host))) return "";
-  return `${parsed.prefix}[^/]+${normalized.slice(parsed.end)}`;
 }
 
 function mergeSameGateScripts(rules, diagnostics) {
@@ -4391,6 +4370,5 @@ export const internals = {
   jqToBodyJson,
   extractHostFromPattern,
   extractHostsFromPattern,
-  generalizeGroupedHostPattern,
   normalizeMitmRulePattern,
 };

@@ -24,6 +24,7 @@ Anywhere-converter 是一个通用的 Loon / Surge 插件、模块、QX Rewrite�
 - 支持 Loon 3.5.1 新版 Rewrite / Script 的可映射子集，兼容旧语法；条件、批量动作、类型化参数和脚本首条命中详见[支持范围](docs/loon-compatibility.md)，无法保留语义的行明确提示
 - Loon / Surge 模块、插件转换为 Anywhere 模块 `.amod`，统一包含 MITM、路由规则与参数配置
 - Loon / Surge 规则集转换为 Anywhere 路由规则 `.arrs`，超过 Anywhere 单文件 100,000 条上限时自动拆分
+- MITM 接管列表和 URL 匹配分别处理。分组域名保留原正则及捕获顺序。Reject 域名后缀与 MITM 范围重叠时给出提示，是否需要 HTTP 兜底须按原规则判断。
 - `[MITM] hostname`、`[Rule]`、`[Rewrite]`、`[Header Rewrite]`、`[Map Local]`、`[Body Rewrite]`、`[Argument]` 等常见配置转换
 - 有边界地下载文本型 `Map Local data-type=file`，无响应头时原生化，有显式状态码/响应头时保留完整响应语义
 - 支持自定义规则集图标：上传 PNG/JPEG/WebP/GIF，或导入公网图片 URL；自动写入 `icon-light`
